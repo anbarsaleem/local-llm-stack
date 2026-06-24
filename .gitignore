@@ -1,0 +1,12 @@
+.env
+hermes/home/
+hermes/gcalcli/
+hermes/workspace/
+searxng/settings.yml.bak
+.claude/
+*.db
+*.db-wal
+*.db-shm
+*.pid
+*.lock
+*.json.bak

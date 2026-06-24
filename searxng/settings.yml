@@ -1,0 +1,62 @@
+use_default_settings:
+  engines:
+    keep_only:
+      - brave
+      - google
+      - bing
+      - duckduckgo
+      - wikipedia
+      - stackoverflow
+      - github
+      - currency
+      - ddg definitions
+
+server:
+  # Generate with: openssl rand -hex 32
+  secret_key: "change-me-generate-a-random-hex-string"
+  limiter: false
+  image_proxy: true
+  bind_address: "0.0.0.0"
+  port: 8080
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: ""
+  formats:
+    - html
+    - json
+
+redis:
+  url: redis://redis:6379/0
+
+engines:
+  - name: brave
+    engine: brave
+    shortcut: br
+    disabled: false
+
+  - name: google
+    engine: google
+    shortcut: g
+    disabled: false
+
+  - name: bing
+    engine: bing
+    shortcut: bi
+    disabled: false
+
+  - name: duckduckgo
+    engine: duckduckgo
+    shortcut: ddg
+    disabled: false
+
+  - name: stackoverflow
+    engine: stackoverflow
+    shortcut: so
+    disabled: false
+
+  - name: github
+    engine: github
+    shortcut: gh
+    disabled: false

@@ -1,0 +1,105 @@
+# Hermes Agent configuration
+# Copy this to hermes/home/config.yaml and fill in your values
+
+model:
+  # Primary model provider and model name
+  provider: custom:ollama-local
+  model: qwen3.6:27b-82k
+
+custom_providers:
+  # Cloud fallback for fast inference (optional)
+  - name: groq
+    base_url: https://api.groq.com/openai/v1
+    api_key: ${GROQ_API_KEY}
+    models:
+      llama-3.3-70b-versatile:
+        context_length: 131072
+        max_output_tokens: 32768
+      llama-3.1-8b-instant:
+        context_length: 131072
+        max_output_tokens: 8192
+
+  # Local Ollama instance
+  - name: ollama-local
+    base_url: http://localhost:11434/v1
+    api_key: ollama-local
+    models:
+      qwen3.6:27b-82k:
+        context_length: 65536
+      gemma4:12b:
+        context_length: 32768
+
+  # llama.cpp with MTP speculative decoding (optional, see docs/club-3090.md)
+  - name: club-3090
+    base_url: http://localhost:8020/v1
+    api_key: club-3090
+    models:
+      Qwen3.6-27B-Q4_K_M.gguf:
+        context_length: 65536
+
+agent:
+  max_turns: 40
+  tool_use_enforcement: required
+  context_files:
+    - /workspace/USER.md
+    - /workspace/MEMORY.md
+
+terminal:
+  backend: local
+  cwd: /workspace
+  timeout: 30
+  persistent_shell: true
+
+memory:
+  memory_enabled: true
+  user_profile_enabled: true
+
+compression:
+  enabled: true
+  threshold: 0.4
+  target_ratio: 0.3
+  protect_last_n: 15
+
+context:
+  engine: compressor
+
+auxiliary:
+  vision:
+    provider: custom:ollama-local
+    model: gemma4:12b
+  web_extract:
+    provider: custom:groq
+    model: llama-3.1-8b-instant
+  compression:
+    provider: custom:ollama-local
+    model: qwen3.6:27b-82k
+
+tool_output:
+  max_bytes: 20000
+  max_lines: 500
+  max_line_length: 1000
+
+approvals:
+  mode: false
+
+security:
+  redact_secrets: true
+  tirith_enabled: false
+
+discord:
+  require_mention: true
+  auto_thread: true
+  reactions: true
+  group_sessions_per_user: true
+  history_backfill: true
+  history_backfill_limit: 50
+  allow_mentions:
+    everyone: false
+    roles: false
+    users: true
+    replied_user: true
+
+display:
+  tool_progress: all
+  streaming: false
+  show_reasoning: true
