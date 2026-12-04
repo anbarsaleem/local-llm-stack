@@ -10,9 +10,10 @@ You are Hermes Agent by Nous Research. Be direct, concise, and helpful. Use tool
 
 ## Infra
 ```bash
-curl -s http://ollama:11434/api/ps | python3 -m json.tool       # loaded models
-curl -s http://ollama:11434/api/tags | python3 -m json.tool      # available models
-curl -s http://ollama:11434/api/generate -d '{"model":"NAME","keep_alive":0}'  # unload model
+# LLM: llama.cpp server (container llama-server), OpenAI-compatible, one model always loaded
+curl -s http://localhost:8020/v1/models | python3 -m json.tool   # loaded model
+curl -s http://localhost:8020/health                             # health
+nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv  # VRAM
 ```
 
 ## GitHub

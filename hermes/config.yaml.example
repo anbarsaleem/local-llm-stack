@@ -3,8 +3,8 @@
 
 model:
   # Primary model provider and model name
-  provider: custom:ollama-local
-  model: qwen3.6:27b-82k
+  provider: custom:llama-local
+  model: qwen4-35b-a3b
 
 custom_providers:
   # Cloud fallback for fast inference (optional)
@@ -19,22 +19,13 @@ custom_providers:
         context_length: 131072
         max_output_tokens: 8192
 
-  # Local Ollama instance
-  - name: ollama-local
-    base_url: http://localhost:11434/v1
-    api_key: ollama-local
-    models:
-      qwen3.6:27b-82k:
-        context_length: 65536
-      gemma4:12b:
-        context_length: 32768
-
-  # llama.cpp with MTP speculative decoding (optional, see docs/club-3090.md)
-  - name: club-3090
+  # Local llama.cpp server (llama-server service in docker-compose.yml)
+  - name: llama-local
     base_url: http://localhost:8020/v1
-    api_key: club-3090
+    api_key: llama-local
     models:
-      Qwen3.6-27B-Q4_K_M.gguf:
+      qwen4-35b-a3b:
+        # Must not exceed the server's -c (65536)
         context_length: 65536
 
 agent:
@@ -65,14 +56,19 @@ context:
 
 auxiliary:
   vision:
-    provider: custom:ollama-local
-    model: gemma4:12b
+    # Qwen4-35B-A3B is multimodal, so the main model handles images too
+    provider: custom:llama-local
+    model: qwen4-35b-a3b
   web_extract:
     provider: custom:groq
     model: llama-3.1-8b-instant
   compression:
-    provider: custom:ollama-local
-    model: qwen3.6:27b-82k
+    provider: custom:llama-local
+    model: qwen4-35b-a3b
+    # Summaries don't need reasoning, and these are the longest prompts Hermes sends
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: false
 
 tool_output:
   max_bytes: 20000
