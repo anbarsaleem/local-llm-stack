@@ -50,26 +50,60 @@ services:
           cpus: '0.05'
           memory: 64M
 
-  ollama:
-    image: ollama/ollama:latest
-    container_name: ollama
+  # Qwen4-35B-A3B (MoE, 3B active of 35B, plus a 20B n-gram "engram" table) on llama.cpp.
+  # unsloth UD-IQ4_XS: shard 1 (20.5 GB weights) on the GPU, shard 2 (11.5 GB engram) on
+  # the CPU, read lazily from SSD (--lazy-mode auto does this for tensors > 4 GiB).
+  # Sized for a 24 GB card that also keeps ~2 GB free for a desktop whisper app: weights
+  # 18.7 GB + 64K f16 KV 1.7 GB + compute 1.0 GB, peak ~21 GB. The vision projector runs
+  # on the CPU to stay under that (image prompts pay a few seconds of CPU encode).
+  # MTP is off: its draft context costs ~1.1 GB VRAM and only sped up short code output.
+  # With VRAM to spare, add: --spec-type draft-mtp --spec-draft-n-max 2
+  # See docs/benchmarks.md for the measurements behind each flag.
+  llama-server:
+    # llama.cpp v1.1.1 (build 12977); Qwen4 support landed in b12969
+    image: ghcr.io/ggml-org/llama.cpp@sha256:e401af28fa80f68225d6190cec7e7d4c2743bb14cbfa0ec201a36abf12a4a620
+    container_name: llama-server
+    restart: unless-stopped
     ports:
-      - "11434:11434"
+      - "8020:8080"
     volumes:
-      # Point this to wherever you store your GGUF model files
-      - /mnt/d/ollama-models:/root/.ollama
+      # Keep GGUFs on ext4, not /mnt/c or /mnt/d (see Troubleshooting in the README)
+      - ${MODELS_DIR:-./models}:/models:ro
+      # The GGUF's own template with effort mapping and conflict handling; see PROVENANCE.md
+      - ./patches/qwen4-gguf-reasoning-effort-template/chat_template.jinja:/etc/qwen4-chat-template.jinja:ro
     environment:
-      - OLLAMA_FLASH_ATTENTION=1
-      - OLLAMA_KV_CACHE_TYPE=q4_0
-      - OLLAMA_CONTEXT_LENGTH=65536
-      - OLLAMA_NUM_PARALLEL=1
-      - OLLAMA_KEEP_ALIVE=-1
-      - OLLAMA_GPU_OVERHEAD=2147483648
-      - OLLAMA_NUM_GPU=999
-      - OLLAMA_MAX_LOADED_MODELS=1
-      # Pin to your AI GPU. If single GPU, use 0.
+      # Pin to your AI GPU. Under WSL2, --gpus / device_ids alone do NOT isolate GPUs;
+      # this variable is what keeps llama.cpp off the display card.
       - CUDA_VISIBLE_DEVICES=0
-      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - NVIDIA_VISIBLE_DEVICES=0
+      - LLAMA_ARG_MMPROJ_OFFLOAD=false
+    command: >-
+      --host 0.0.0.0
+      --port 8080
+      -m /models/qwen4-35b-a3b-gguf/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+      --mmproj /models/qwen4-35b-a3b-gguf/mmproj-F16.gguf
+      --alias qwen4-35b-a3b
+      -ot per_layer_token_embd=CPU
+      -c 65536
+      -b 4096
+      -ub 1024
+      -ngl 99
+      -fa on
+      --cache-type-k f16
+      --cache-type-v f16
+      -np 1
+      --jinja
+      --chat-template-file /etc/qwen4-chat-template.jinja
+      --reasoning on
+      --reasoning-format deepseek
+      --reasoning-budget 32768
+      --reasoning-budget-message "[reasoning budget exhausted]"
+      --temp 1.0
+      --top-p 0.95
+      --top-k 20
+      --min-p 0.0
+      --presence-penalty 0.0
+      --repeat-penalty 1.0
     deploy:
       resources:
         limits:
@@ -82,13 +116,20 @@ services:
             - driver: nvidia
               device_ids: ['0']
               capabilities: [gpu]
-    restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "ollama list > /dev/null 2>&1"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 30s
+      # /v1/models never touches the GPU, so run a real 1-token completion, but only when
+      # the single slot is idle (a probe would otherwise queue behind a long prefill).
+      test:
+        - CMD-SHELL
+        - >-
+          curl -s -m 5 http://localhost:8080/slots | grep -q '"is_processing":false' || exit 0;
+          curl -sf -m 25 -o /dev/null http://localhost:8080/v1/completions
+          -H 'Content-Type: application/json'
+          -d '{"prompt":"hi","max_tokens":1,"temperature":0}' || exit 1
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 300s
 
   hermes-agent:
     build:
@@ -131,7 +172,7 @@ services:
       - "1001"
     restart: unless-stopped
     depends_on:
-      ollama:
+      llama-server:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "/opt/hermes/.venv/bin/hermes status || exit 1"]
@@ -182,7 +223,9 @@ services:
     container_name: open-webui
     environment:
       WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY}
-      OLLAMA_BASE_URL: "http://ollama:11434"
+      OPENAI_API_BASE_URL: "http://llama-server:8080/v1"
+      OPENAI_API_KEY: "none"
+      ENABLE_OLLAMA_API: "false"
       # Change this to your domain, or use http://localhost:3000 for local-only
       WEBUI_URL: http://localhost:3000
       WEBUI_AUTH: "true"
@@ -191,7 +234,7 @@ services:
       ENABLE_SIGNUP: "false"
       ENABLE_API_KEYS: "true"
       TASK_MODEL: ""
-      DEFAULT_MODELS: ""
+      DEFAULT_MODELS: "qwen4-35b-a3b"
       DEFAULT_SYSTEM_PROMPT: ""
       ENABLE_WEB_SEARCH: "true"
       WEB_SEARCH_ENGINE: searxng
@@ -207,7 +250,7 @@ services:
       - "3000:8080"
     restart: unless-stopped
     depends_on:
-      ollama:
+      llama-server:
         condition: service_healthy
       searxng:
         condition: service_healthy

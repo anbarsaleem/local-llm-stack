@@ -33,10 +33,12 @@ Any GPU that can drive your monitors works as the display card. A used GTX 1060/
    nvidia-smi
    ```
    You should see both GPUs listed. Note which index (0 or 1) corresponds to which card.
+   Go by the names `nvidia-smi` prints, not Windows Task Manager: Task Manager numbers the
+   display adapter first, so its "GPU 0" / "GPU 1" can be the reverse of the CUDA indices.
 
 4. **Pin AI workloads to the dedicated GPU** using `CUDA_VISIBLE_DEVICES`:
    ```yaml
-   # In docker-compose.yml, for the ollama service:
+   # In docker-compose.yml, for the llama-server service:
    environment:
      - CUDA_VISIBLE_DEVICES=0  # Your AI GPU's index
    deploy:
@@ -48,11 +50,15 @@ Any GPU that can drive your monitors works as the display card. A used GTX 1060/
              capabilities: [gpu]
    ```
 
-5. **Remove the GPU overhead reserve** (no longer needed since no display shares this GPU):
-   ```yaml
-   # You can remove or set to 0:
-   - OLLAMA_GPU_OVERHEAD=0
-   ```
+   On WSL2, `CUDA_VISIBLE_DEVICES` is the setting that matters. Docker's `--gpus device=0`
+   and `device_ids` do not isolate GPUs there (every card is exposed through `/dev/dxg`), so
+   without the variable llama.cpp will split layers across both cards. Set it on ad-hoc
+   runs too: `docker run --gpus device=0 -e CUDA_VISIBLE_DEVICES=0 ...`
+
+5. **Leave headroom for anything else on the AI GPU.** On Windows the driver does not fail
+   an over-budget allocation; it silently spills to system RAM ("sysmem fallback"), which
+   halves prompt speed and can page other apps' VRAM (e.g. a desktop whisper app) out.
+   Watch peak `nvidia-smi` usage under a long prompt, not just idle usage.
 
 6. **Increase context length** now that the full VRAM is available. With a 17GB model on 24GB VRAM, you can comfortably run 98K context with 5.3GB headroom.
 
