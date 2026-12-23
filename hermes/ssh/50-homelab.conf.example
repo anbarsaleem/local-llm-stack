@@ -1,0 +1,21 @@
+# Copy to hermes/ssh/50-homelab.conf (gitignored) and mount it with the snippet in
+# docs/tailnet-sidecar.md.
+#
+# ProxyCommand sends the connection through the tailscale-hermes sidecar's SOCKS5 listener,
+# so the tailnet sees these sessions as tag:hermes rather than as the host. Auth is handled
+# by Tailscale SSH (tailnet policy), not keys: nothing from ~/.ssh is used for these hosts.
+
+Host nas pi
+    User root
+    ProxyCommand nc -X 5 -x 127.0.0.1:1055 %h %p
+    StrictHostKeyChecking accept-new
+    UserKnownHostsFile /workspace/.ssh_known_hosts_homelab
+    ServerAliveInterval 30
+    ConnectTimeout 10
+
+# Point each alias at the machine's tailnet IP (tailscale ip -4 <machine>).
+Host nas
+    HostName 100.x.y.z
+
+Host pi
+    HostName 100.x.y.w

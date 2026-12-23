@@ -9,7 +9,7 @@ model in its tuned config. Speeds come from llama-server's per-request timings. 
 | | Qwen3.8-27B | Qwen4-35B-A3B |
 |---|---|---|
 | Quant | unsloth UD-IQ4_XS (14.3 GB) | unsloth UD-IQ4_XS (20.5 GB GPU + 11.5 GB engram on SSD) |
-| KV cache / context | q8_0, 128K | f16, 64K |
+| KV cache / context | q8_0, 128K | f16, 64K (now 128K: see below) |
 | Speculative decoding | MTP, 2 drafts | off |
 | Thinking default | on, medium | on, high |
 
@@ -45,7 +45,10 @@ coding, 885 vs 1,679 on debugging, 140 vs 342 on math.
 | 8K | 1,146 t/s | 3,814 t/s | 46.9 t/s | 73.8 t/s | yes / yes |
 | 32K | 1,037 t/s | 3,751 t/s | 44.1 t/s | 70.1 t/s | yes / yes |
 | 60-65K | 877 t/s | 3,769 t/s | 38.8 t/s | 68.2 t/s | yes / 3 of 4 |
-| 119K | 688 t/s | over 64K limit | 32.4 t/s | - | yes / - |
+| 119K | 688 t/s | over 64K limit* | 32.4 t/s | - | yes / - |
+
+\* Since raised to 128K. At 113K Qwen4 decodes at 77 t/s with full recall to 129K; see
+[long-context.md](long-context.md).
 
 ### Raw engine throughput (llama bench, no speculative decoding)
 
@@ -58,7 +61,8 @@ coding, 885 vs 1,679 on debugging, 140 vs 342 on math.
 
 ### Why each flag
 
-Measured on the 3090 Ti with ~2 GB held by a desktop whisper app.
+Measured on the 3090 Ti while ~2 GB was still held by a desktop whisper app. That app has since
+moved to the second GPU, which is what made 128K context fit ([long-context.md](long-context.md)).
 
 | Setting | Choice | Measurement |
 |---|---|---|

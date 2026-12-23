@@ -1,0 +1,8 @@
+# Keep Hermes' runtime data and credentials out of the image build context
+home/
+workspace/
+gcalcli/
+tailscale-state/
+ssh/*.conf
+*.log
+.git

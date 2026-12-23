@@ -12,8 +12,8 @@ use_default_settings:
       - ddg definitions
 
 server:
-  # Generate with: openssl rand -hex 32
-  secret_key: "change-me-generate-a-random-hex-string"
+  # Placeholder: the real key comes from SEARXNG_SECRET in .env, which overrides this.
+  secret_key: "set-SEARXNG_SECRET-in-.env"
   limiter: false
   image_proxy: true
   bind_address: "0.0.0.0"

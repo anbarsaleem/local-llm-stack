@@ -10,3 +10,10 @@ searxng/settings.yml.bak
 *.pid
 *.lock
 *.json.bak
+
+# Local, machine-specific files (see README "Your own settings")
+docker-compose.override.yml
+hermes/ssh/*.conf
+hermes/tailscale-state/
+*.bak-*
+.personal-strings
