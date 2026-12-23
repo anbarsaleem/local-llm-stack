@@ -18,7 +18,7 @@ Add a cheap second GPU dedicated to display output. The AI GPU runs headless wit
 | GPU | Role | VRAM |
 |-----|------|------|
 | RTX 3090 Ti | AI inference only (`CUDA_VISIBLE_DEVICES=0`) | 24,564 MiB (all available) |
-| RTX 2080 | Display + gaming only | 8,192 MiB |
+| RTX 2080 | Display, gaming, and small GPU apps (a whisper server) | 8,192 MiB |
 
 Any GPU that can drive your monitors works as the display card. A used GTX 1060/1070 or similar is fine. You just need it to handle the desktop compositor and any display output.
 
@@ -60,7 +60,14 @@ Any GPU that can drive your monitors works as the display card. A used GTX 1060/
    halves prompt speed and can page other apps' VRAM (e.g. a desktop whisper app) out.
    Watch peak `nvidia-smi` usage under a long prompt, not just idle usage.
 
-6. **Increase context length** now that the full VRAM is available. With a 17GB model on 24GB VRAM, you can comfortably run 98K context with 5.3GB headroom.
+6. **Move other GPU apps to the display card too.** Anything else using CUDA on Windows lands on
+   GPU 0 by default. For CUDA apps set the Windows user environment variables
+   `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=<display GPU index>`. Vulkan apps
+   ignore those and need `GGML_VK_VISIBLE_DEVICES` instead. Moving a desktop whisper app off the
+   AI card freed 2.1 GB, enough to double the context ([long-context.md](long-context.md)).
+
+7. **Increase context length** now that the full VRAM is available. The current config runs
+   Qwen4-35B-A3B at 128K context with a 1.1 GB margin.
 
 ### Results
 
@@ -69,7 +76,7 @@ Before (single GPU with display):
 - Needed 2GB overhead reserve, limiting usable VRAM to ~22GB
 - Conservative context limits to avoid display disruption
 
-After (dual GPU):
+After (dual GPU, measured with the earlier Qwen3.6-27B setup):
 - 131K context: Works (25 tok/s at high fill)
 - 98K context: Sweet spot (62 tok/s short prompts, 29 tok/s at 90% fill)
 - Full 24GB available for model + KV cache

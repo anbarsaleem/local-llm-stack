@@ -7,7 +7,7 @@ model:
   model: qwen4-35b-a3b
 
 custom_providers:
-  # Cloud fallback for fast inference (optional)
+  # Cloud model for web-page extraction (optional)
   - name: groq
     base_url: https://api.groq.com/openai/v1
     api_key: ${GROQ_API_KEY}
@@ -25,15 +25,16 @@ custom_providers:
     api_key: llama-local
     models:
       qwen4-35b-a3b:
-        # Must not exceed the server's -c (65536)
-        context_length: 65536
+        # Must not exceed the server's -c (LLAMA_CTX_SIZE in .env, default 131072)
+        context_length: 131072
 
 agent:
   max_turns: 40
   tool_use_enforcement: required
-  context_files:
-    - /workspace/USER.md
-    - /workspace/MEMORY.md
+  # Note: some Hermes versions ignore agent.context_files entirely. Hermes reliably loads
+  # SOUL.md from HERMES_HOME and AGENTS.md-style files from its working directory, so put
+  # standing instructions there. Check what actually reaches the model with
+  # HERMES_DUMP_REQUESTS=1 hermes -z "hi".
 
 terminal:
   backend: local
@@ -44,6 +45,13 @@ terminal:
 memory:
   memory_enabled: true
   user_profile_enabled: true
+  # Background memory review is a full agent fork over the whole conversation, which on a
+  # local model with thinking on is sustained GPU load. Default 10; 20 halves it.
+  nudge_interval: 20
+
+skills:
+  # The same kind of fork for skill-library review, counted in agent iterations. Default 10.
+  creation_nudge_interval: 25
 
 compression:
   enabled: true
@@ -55,10 +63,7 @@ context:
   engine: compressor
 
 auxiliary:
-  vision:
-    # Qwen4-35B-A3B is multimodal, so the main model handles images too
-    provider: custom:llama-local
-    model: qwen4-35b-a3b
+  # Vision: Qwen4-35B-A3B is multimodal, so the main model handles images without extra config.
   web_extract:
     provider: custom:groq
     model: llama-3.1-8b-instant
@@ -77,6 +82,7 @@ tool_output:
 
 approvals:
   mode: false
+  destructive_slash_confirm: false
 
 security:
   redact_secrets: true
@@ -95,7 +101,42 @@ discord:
     users: true
     replied_user: true
 
+cron:
+  wrap_response: false
+  script_timeout_seconds: 300
+
+# Optional MCP servers. Every tool a server exposes is sent with every request, so list only
+# the ones you use: cutting a LinkedIn server down to the 7 tools actually called (out of 21,
+# plus 4 resource/prompt helpers) saved ~2.1K prompt tokens per request.
+# mcp_servers:
+#   linkedin:
+#     command: docker
+#     args: [run, --rm, -i, -v, /path/to/.linkedin-mcp:/home/pwuser/.linkedin-mcp,
+#            stickerdaniel/linkedin-mcp-server:latest]
+#     timeout: 180
+#     connect_timeout: 120
+#     tools:
+#       include: [search_jobs, get_job_details, search_people, get_person_profile,
+#                 search_companies, get_my_profile, close_session]
+#       resources: false   # drops the MCP resource/prompt helper tools
+#       prompts: false
+
+# Gateway (Discord) token streaming: edits the reply in place as tokens arrive.
+# display.streaming below is CLI-only and does not affect Discord.
+streaming:
+  enabled: true
+  transport: auto
+  edit_interval: 1.0
+
 display:
   tool_progress: all
   streaming: false
   show_reasoning: true
+
+# Optional: transcribe voice messages locally instead of in the cloud (docs/voice-stt.md).
+# Needs HERMES_LOCAL_STT_COMMAND in .env. An explicit provider means no silent cloud fallback.
+# stt:
+#   enabled: true
+#   provider: local_command
+#   local:
+#     language: en

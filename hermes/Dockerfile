@@ -3,6 +3,7 @@ FROM nousresearch/hermes-agent:latest
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
     gh \
     curl \
+    netcat-openbsd \
     && rm -rf /var/lib/apt/lists/*
 
 # Install pip into the hermes venv, then gcalcli for Google Calendar

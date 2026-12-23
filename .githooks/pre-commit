@@ -1,0 +1,33 @@
+#!/bin/sh
+# Block commits that leak personal identifiers or secrets into this public repo.
+#   .personal-strings (gitignored): one fixed string per line, e.g. your username, domain,
+#   tailnet IPs, Discord IDs. Matched case-insensitively against added lines.
+#   gitleaks, if installed, scans the staged changes for tokens and keys.
+set -eu
+root=$(git rev-parse --show-toplevel)
+status=0
+
+if [ -s "$root/.personal-strings" ]; then
+    hits=$(git diff --cached -U0 --no-color -- . ':!.personal-strings' \
+        | grep '^+' | grep -v '^+++' \
+        | grep -i -F -f "$root/.personal-strings" || true)
+    if [ -n "$hits" ]; then
+        echo "pre-commit: staged changes contain strings from .personal-strings:" >&2
+        echo "$hits" | cut -c1-160 >&2
+        status=1
+    fi
+else
+    echo "pre-commit: no .personal-strings file; skipping the personal-string check" >&2
+fi
+
+if command -v gitleaks >/dev/null 2>&1; then
+    # gitleaks >= 8.19 uses "git --staged"; older releases use "protect --staged"
+    if gitleaks git --help >/dev/null 2>&1; then
+        gitleaks git --staged --no-banner --redact >&2 || status=1
+    else
+        gitleaks protect --staged --no-banner --redact >&2 || status=1
+    fi
+fi
+
+[ "$status" -eq 0 ] || echo "pre-commit: commit blocked (bypass with --no-verify only if you are sure)" >&2
+exit "$status"

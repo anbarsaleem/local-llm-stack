@@ -1,8 +1,8 @@
 # local-llm-stack
 
-A fully self-hosted AI assistant running on consumer GPUs with Docker Compose. Runs Qwen4-35B-A3B (a 35B mixture-of-experts model with vision and thinking) at ~75 tokens/second with 64K context, web search, multi-device access, and an autonomous AI agent.
+A fully self-hosted AI assistant running on consumer GPUs with Docker Compose. Runs Qwen4-35B-A3B (a 35B mixture-of-experts model with vision and thinking) at ~75 tokens/second with 128K context, web search, multi-device access, and an autonomous AI agent.
 
-Built on a Ryzen 5 3600 + RTX 3090 Ti (24GB) with a secondary RTX 2080 for display. The entire stack runs in Docker on WSL2 and is accessible from any device via Cloudflare Tunnel.
+Built on a Ryzen 5 3600 + RTX 3090 Ti (24GB) with a secondary RTX 2080 for display and small GPU apps. The entire stack runs in Docker on WSL2 and is accessible from any device via Cloudflare Tunnel.
 
 **[Read the full build story](blog/building-my-local-ai-stack.md)**
 
@@ -18,7 +18,9 @@ flowchart TD
     C --> F["SearXNG :8080"]
     F --> G["Redis (cache)"]
     H["Hermes Agent (Discord bot)"] --> L
-    I["RTX 2080 8GB - Display only"] -.->|"no AI workloads"| I
+    H -.->|"voice messages"| W["whisper-server (Windows)"]
+    W --> I["RTX 2080 8GB - Display + whisper"]
+    H -.->|"SSH via SOCKS5 (optional)"| T["tailscale-hermes sidecar<br/>tag:hermes"]
 ```
 
 ## Hardware
@@ -26,7 +28,7 @@ flowchart TD
 | Component | Spec | Role |
 |-----------|------|------|
 | AI GPU (CUDA 0) | NVIDIA RTX 3090 Ti, 24GB VRAM | AI inference only (`CUDA_VISIBLE_DEVICES=0`, no display) |
-| Display GPU (CUDA 1) | NVIDIA RTX 2080, 8GB VRAM | Display + gaming only |
+| Display GPU (CUDA 1) | NVIDIA RTX 2080, 8GB VRAM | Display, gaming, and a whisper server for voice transcription |
 | CPU | AMD Ryzen 5 3600, 6c/12t | Prompt processing, Docker, networking |
 | RAM | 24GB allocated to WSL2 | Open WebUI, SearXNG, system services |
 | Storage | NVMe, ext4 inside WSL2 | GGUF model files (~33GB for Qwen4 IQ4_XS) |
@@ -42,6 +44,7 @@ flowchart TD
 | **Redis** | `valkey/valkey:8-alpine` | SearXNG result cache |
 | **Hermes Agent** | Custom (Nous Research base) | Autonomous AI agent with Discord, GitHub, and calendar integration |
 | **MCPO** | Custom | MCP-to-OpenAPI proxy for tool integrations |
+| **tailscale-hermes** (optional) | `tailscale/tailscale` | Hermes' own tailnet identity for SSH to other machines |
 
 ## Quick Start
 
@@ -62,9 +65,9 @@ cd local-llm-stack
 cp .env.example .env
 # Edit .env with your API keys and tokens
 
-# Generate SearXNG secret key
-sed -i "s/change-me-generate-a-random-hex-string/$(openssl rand -hex 32)/" \
-  searxng/settings.yml
+# Generate the two secret keys
+sed -i "s/^WEBUI_SECRET_KEY=.*/WEBUI_SECRET_KEY=$(openssl rand -hex 32)/; \
+        s/^SEARXNG_SECRET=.*/SEARXNG_SECRET=$(openssl rand -hex 32)/" .env
 
 # Download the model (~33GB): weights + engram shard, and the vision projector
 hf download unsloth/Qwen4-35B-A3B-GGUF --include "UD-IQ4_XS/*" \
@@ -81,6 +84,20 @@ open http://localhost:3000
 ```
 
 The first registered account becomes admin. Disable public signups after creating your account in Admin Panel > Settings > General.
+
+### Your own settings
+
+Everything machine-specific lives in gitignored files, so the tracked files stay generic and
+`git pull` never conflicts with your setup:
+
+| File | What goes in it |
+|---|---|
+| `.env` | Tokens, IDs, paths, context size, `COMPOSE_PROFILES`. Start from `.env.example` |
+| `docker-compose.override.yml` | Anything else that differs: extra mounts, a domain, container names. Compose merges it automatically |
+| `hermes/home/` | Hermes' runtime home: `config.yaml` (from `hermes/config.yaml.example`), `SOUL.md`, skills, scripts |
+| `hermes/ssh/*.conf` | SSH host definitions for the tailnet sidecar |
+
+Check the merged result with `docker compose config`.
 
 ### Model Storage
 
@@ -103,7 +120,7 @@ Compared with the previous default, Qwen3.8-27B (dense, with MTP), on the same c
 | Prompt processing at 32K | 1,037 t/s | 3,751 t/s |
 | Time to first token, 32K prompt | 31.5 s | 8.7 s |
 | Graded task checks passed | 34/42 | 35/41 |
-| Max context (this config) | 128K | 64K |
+| Max context (this config) | 128K | 128K (see [long-context.md](docs/long-context.md)) |
 
 Full results and method: [docs/benchmarks.md](docs/benchmarks.md). The harness is in [bench/](bench/).
 
@@ -134,13 +151,29 @@ See [docs/cloudflare-tunnel.md](docs/cloudflare-tunnel.md) for the setup guide.
 
 The stack includes an autonomous AI agent ([Hermes by Nous Research](https://github.com/NousResearch/hermes-agent)) that runs as a Discord bot with access to:
 
-- Local LLM inference (llama.cpp, Qwen4-35B-A3B)
+- Local LLM inference (llama.cpp, Qwen4-35B-A3B), with replies streamed into Discord as they are generated
 - GitHub (PRs, issues, repos via MCP)
 - Google Calendar and Gmail
 - Web search via SearXNG
 - Full host filesystem access (for workspace management)
+- Optional: voice messages transcribed locally by a whisper server ([docs/voice-stt.md](docs/voice-stt.md))
+- Optional: SSH to other machines under its own tailnet identity ([docs/tailnet-sidecar.md](docs/tailnet-sidecar.md))
 
 See [hermes/config.yaml.example](hermes/config.yaml.example) and [hermes/SOUL.md.example](hermes/SOUL.md.example) for configuration.
+
+Hermes' background memory and skill reviews are full agent runs over the conversation. On a
+local model they are the biggest source of GPU load after the chats themselves, so the example
+config runs them half as often as the defaults.
+
+## Guides
+
+- [128K context on one 24 GB card](docs/long-context.md): the VRAM budget and what was tried
+- [Dual-GPU setup](docs/dual-gpu-setup.md): a second card for display and small GPU apps
+- [WSL2 gotchas](docs/wsl-gotchas.md): GPU isolation, sleep/wake crashes, disk corruption
+- [Local voice transcription](docs/voice-stt.md)
+- [A separate tailnet identity for Hermes](docs/tailnet-sidecar.md)
+- [Remote access via Cloudflare Tunnel](docs/cloudflare-tunnel.md)
+- [Benchmarks](docs/benchmarks.md)
 
 ## Troubleshooting
 
@@ -148,16 +181,36 @@ See [hermes/config.yaml.example](hermes/config.yaml.example) and [hermes/SOUL.md
 Check that llama-server is healthy: `docker compose ps llama-server`. It takes a few minutes to load on first start. Then verify the connection: `docker exec open-webui curl http://llama-server:8080/v1/models`.
 
 **OOM errors, or prompts suddenly much slower**
-On Windows the driver spills over-budget VRAM into system RAM instead of failing, so the symptom is often halved speed rather than a crash. Check peak `nvidia-smi` usage during a long prompt. To free VRAM: lower `-c`, use `--cache-type-k q8_0 --cache-type-v q8_0` (halves the KV cache, ~20% slower decode at 64K), or lower `-ub` to 512 (~15% slower prompt processing).
+On Windows the driver spills over-budget VRAM into system RAM instead of failing, so the symptom is often halved speed rather than a crash. Check peak usage during a long prompt with Windows' `nvidia-smi.exe` (the figure inside WSL is virtualized). To free VRAM, first set `LLAMA_CTX_SIZE=65536` in `.env` (saves 1.6 GB). Then lower `-ub` to 512 (~15% slower prompt processing). A q8_0 KV cache halves the cache but decodes ~30% slower at 113K and peaks *higher* during long prefills, so it is a last resort ([long-context.md](docs/long-context.md)).
 
 **Model lands on the wrong GPU under WSL2**
 `--gpus device=0` and `device_ids` don't isolate GPUs in WSL2. Keep `CUDA_VISIBLE_DEVICES` set (it is in `docker-compose.yml`) and go by `nvidia-smi` names, since Task Manager numbers GPUs differently.
 
+**Open WebUI patches**
+Earlier versions of this repo mounted a patched copy of Open WebUI's `retrieval/web/utils.py`.
+It was removed: against Open WebUI 0.13 it was a stale copy that dropped the upstream redirect
+(SSRF) guard. If you still mount it, remove that line.
+
 **Docker won't start in WSL**
 If you see `fork/exec docker-credential-desktop.exe: exec format error`, overwrite `~/.docker/config.json` with `{}` to remove the Windows Docker Desktop credential helper reference. Then: `sudo service docker restart`.
 
+More in [docs/wsl-gotchas.md](docs/wsl-gotchas.md).
+
 **Slow model loading from Windows drives**
 WSL2's 9P bridge (DrvFs) is too slow for large model files. Copy your GGUF files to the ext4 filesystem (`/home/` or similar) for ~10x faster load times.
+
+## Contributing / forking
+
+`.githooks/pre-commit` blocks commits that contain your own identifying strings or obvious
+secrets. Enable it once per clone:
+
+```bash
+git config core.hooksPath .githooks
+printf '%s\n' your-username your-domain.com 100.64.1.2 > .personal-strings   # gitignored
+```
+
+It checks staged changes against `.personal-strings` (one fixed string per line) and runs
+[gitleaks](https://github.com/gitleaks/gitleaks) if it is installed.
 
 ## License
 

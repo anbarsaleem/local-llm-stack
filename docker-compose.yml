@@ -24,6 +24,8 @@ services:
       - ./searxng:/etc/searxng:rw
     environment:
       - SEARXNG_BASE_URL=http://searxng:8080/
+      # Overrides server.secret_key in searxng/settings.yml. Generate: openssl rand -hex 32
+      - SEARXNG_SECRET=${SEARXNG_SECRET:?set SEARXNG_SECRET in .env (openssl rand -hex 32)}
     restart: unless-stopped
     cap_drop:
       - ALL
@@ -51,16 +53,28 @@ services:
           memory: 64M
 
   # Qwen4-35B-A3B (MoE, 3B active of 35B, plus a 20B n-gram "engram" table) on llama.cpp.
-  # unsloth UD-IQ4_XS: shard 1 (20.5 GB weights) on the GPU, shard 2 (11.5 GB engram) on
-  # the CPU, read lazily from SSD (--lazy-mode auto does this for tensors > 4 GiB).
-  # Sized for a 24 GB card that also keeps ~2 GB free for a desktop whisper app: weights
-  # 18.7 GB + 64K f16 KV 1.7 GB + compute 1.0 GB, peak ~21 GB. The vision projector runs
-  # on the CPU to stay under that (image prompts pay a few seconds of CPU encode).
-  # MTP is off: its draft context costs ~1.1 GB VRAM and only sped up short code output.
-  # With VRAM to spare, add: --spec-type draft-mtp --spec-draft-n-max 2
-  # See docs/benchmarks.md for the measurements behind each flag.
+  # unsloth UD-IQ4_XS: shard 1 (20.5 GB weights, with an embedded MTP head left unused) on the
+  # GPU; shard 2 (11.5 GB engram, per_layer_token_embd) on the CPU, read lazily from SSD
+  # (--lazy-mode auto does this for tensors > 4 GiB). Keeping it in RAM gained only ~4% decode.
+  #
+  # VRAM budget on a 24 GB card with nothing else on it: weights 18.7 GB + 128K f16 KV 3.3 GB
+  # + compute 1.0 GB (ub 1024) = 22.9 GB peak at a 115K-token prompt. If the card also drives
+  # your displays or another GPU app, set LLAMA_CTX_SIZE=65536 (KV 1.7 GB). Under WSL2 CUDA's
+  # free-memory figure is virtualized, so watch Windows' nvidia-smi.exe, not the one in WSL.
+  # Details and measurements: docs/long-context.md and docs/benchmarks.md.
+  #
+  # Flag choices, each measured on a 3090 Ti:
+  #   f16 KV     decode at 64K depth 83 t/s vs 66 with q8_0, and a lower peak at 128K.
+  #   -ub 1024   prefill 3.3K t/s vs 2.5K at 512.
+  #   MTP off    the draft context costs ~1.1 GB VRAM and only short code got faster.
+  #              With VRAM to spare: --spec-type draft-mtp --spec-draft-n-max 2
+  #   mmproj on CPU (LLAMA_ARG_MMPROJ_OFFLOAD=false): image prompts pay a few seconds of CPU.
+  #   --presence-penalty 1.0, not the model card's 0.0: with none, an agent looped 12 times on
+  #              an identical tool call and then inside its own reasoning. Qwen suggests 0-2.
+  #   Reasoning effort: the template default ("high"). Don't set a server-wide effort; see
+  #              patches/qwen4-gguf-reasoning-effort-template/PROVENANCE.md.
   llama-server:
-    # llama.cpp v1.1.1 (build 12977); Qwen4 support landed in b12969
+    # llama.cpp v1.1.1 (build 12977): Qwen4 support landed in b12969 (#33626)
     image: ghcr.io/ggml-org/llama.cpp@sha256:e401af28fa80f68225d6190cec7e7d4c2743bb14cbfa0ec201a36abf12a4a620
     container_name: llama-server
     restart: unless-stopped
@@ -69,8 +83,8 @@ services:
     volumes:
       # Keep GGUFs on ext4, not /mnt/c or /mnt/d (see Troubleshooting in the README)
       - ${MODELS_DIR:-./models}:/models:ro
-      # The GGUF's own template with effort mapping and conflict handling; see PROVENANCE.md
-      - ./patches/qwen4-gguf-reasoning-effort-template/chat_template.jinja:/etc/qwen4-chat-template.jinja:ro
+      # The GGUF's own template plus effort mapping and conflict handling; see PROVENANCE.md.
+      - ./patches/qwen4-gguf-reasoning-effort-template/chat_template.jinja:/etc/qwen4-gguf-chat-template.jinja:ro
     environment:
       # Pin to your AI GPU. Under WSL2, --gpus / device_ids alone do NOT isolate GPUs;
       # this variable is what keeps llama.cpp off the display card.
@@ -84,7 +98,7 @@ services:
       --mmproj /models/qwen4-35b-a3b-gguf/mmproj-F16.gguf
       --alias qwen4-35b-a3b
       -ot per_layer_token_embd=CPU
-      -c 65536
+      -c ${LLAMA_CTX_SIZE:-131072}
       -b 4096
       -ub 1024
       -ngl 99
@@ -92,17 +106,18 @@ services:
       --cache-type-k f16
       --cache-type-v f16
       -np 1
+      --cache-ram 2048
       --jinja
-      --chat-template-file /etc/qwen4-chat-template.jinja
+      --chat-template-file /etc/qwen4-gguf-chat-template.jinja
       --reasoning on
       --reasoning-format deepseek
       --reasoning-budget 32768
       --reasoning-budget-message "[reasoning budget exhausted]"
-      --temp 1.0
+      --temp 0.7
       --top-p 0.95
       --top-k 20
       --min-p 0.0
-      --presence-penalty 0.0
+      --presence-penalty 1.0
       --repeat-penalty 1.0
     deploy:
       resources:
@@ -117,11 +132,16 @@ services:
               device_ids: ['0']
               capabilities: [gpu]
     healthcheck:
-      # /v1/models never touches the GPU, so run a real 1-token completion, but only when
-      # the single slot is idle (a probe would otherwise queue behind a long prefill).
+      # /v1/models is served from memory and never touches the GPU: it kept reporting
+      # "healthy" through a whole GPU outage. This runs a real 1-token completion instead,
+      # but only when the single slot is idle (a probe would otherwise queue behind a long
+      # prefill and fail spuriously). nvidia-smi runs first and always: when the GPU fell
+      # off the bus mid-request, the slot stayed "processing" forever and the idle check
+      # alone hid the outage.
       test:
         - CMD-SHELL
         - >-
+          nvidia-smi -i 0 --query-gpu=name --format=csv,noheader >/dev/null 2>&1 || exit 1;
           curl -s -m 5 http://localhost:8080/slots | grep -q '"is_processing":false' || exit 0;
           curl -sf -m 25 -o /dev/null http://localhost:8080/v1/completions
           -H 'Content-Type: application/json'
@@ -130,6 +150,43 @@ services:
       timeout: 30s
       retries: 3
       start_period: 300s
+
+  # Optional (profile "tailscale"): gives Hermes its own tailnet identity, separate from the
+  # host's, so tailnet ACLs can scope what the agent reaches. Userspace networking plus a SOCKS5
+  # listener: no TUN device, no NET_ADMIN, and nothing routes through it except connections
+  # Hermes explicitly proxies. See docs/tailnet-sidecar.md.
+  tailscale-hermes:
+    image: tailscale/tailscale:latest
+    container_name: tailscale-hermes
+    profiles: ["tailscale"]
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_HOSTNAME: hermes
+      TS_USERSPACE: "true"
+      TS_SOCKS5_SERVER: ":1055"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_EXTRA_ARGS: "--advertise-tags=tag:hermes --accept-routes=false"
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./hermes/tailscale-state:/var/lib/tailscale
+    ports:
+      # loopback only - hermes-agent runs in the host netns and dials 127.0.0.1
+      - "127.0.0.1:1055:1055"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "tailscale status --peers=false >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.50'
+          memory: 128M
+        reservations:
+          cpus: '0.05'
+          memory: 32M
 
   hermes-agent:
     build:
@@ -144,9 +201,10 @@ services:
     volumes:
       - ./hermes/home:/opt/data
       - ./hermes/workspace:/workspace
+      - ./hermes/gcalcli:/opt/data/.local/share/gcalcli
       - /var/run/docker.sock:/var/run/docker.sock:rw
-      - /home/${USER}:/host/home:rw
-      - /home/${USER}/.ssh:/opt/data/.ssh:ro
+      - ${HOST_HOME:-/home/${USER}}:/host/home:rw
+      - ${HOST_HOME:-/home/${USER}}/.ssh:/opt/data/.ssh:ro
       - /:/host/root:ro
       - /tmp:/host/tmp:rw
       - /var/log:/host/logs:ro
@@ -154,26 +212,33 @@ services:
       - /proc:/host/proc:ro
       - /mnt:/host/mnt:rw
     environment:
-      TZ: America/New_York
+      TZ: ${TZ:-UTC}
       HERMES_HOME: /opt/data
       HERMES_UID: "1000"
       HERMES_GID: "1000"
       DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN}
       DISCORD_ALLOWED_USERS: ${DISCORD_ALLOWED_USERS}
       DISCORD_REQUIRE_MENTION: "true"
+      # Channel IDs where Hermes answers every message without an @mention (comma-separated)
+      DISCORD_FREE_RESPONSE_CHANNELS: ${DISCORD_FREE_RESPONSE_CHANNELS:-}
       DISCORD_AUTO_THREAD: "true"
       DISCORD_REACTIONS: "true"
       DISCORD_HISTORY_BACKFILL: "true"
       GH_TOKEN: ${GH_TOKEN:-}
-      GH_USER: ${GH_USER:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
+      # Optional voice-message STT through a local whisper server; see docs/voice-stt.md
+      HERMES_LOCAL_STT_COMMAND: ${HERMES_LOCAL_STT_COMMAND:-}
       CUDA_VISIBLE_DEVICES: "0"
+      XDG_CONFIG_HOME: /workspace/.config
     group_add:
       - "1001"
     restart: unless-stopped
     depends_on:
       llama-server:
         condition: service_healthy
+      tailscale-hermes:
+        condition: service_healthy
+        required: false  # only with the "tailscale" profile
     healthcheck:
       test: ["CMD-SHELL", "/opt/hermes/.venv/bin/hermes status || exit 1"]
       interval: 30s
@@ -225,15 +290,19 @@ services:
       WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY}
       OPENAI_API_BASE_URL: "http://llama-server:8080/v1"
       OPENAI_API_KEY: "none"
-      ENABLE_OLLAMA_API: "false"
-      # Change this to your domain, or use http://localhost:3000 for local-only
-      WEBUI_URL: http://localhost:3000
+      # Your public URL if you expose it (docs/cloudflare-tunnel.md); behind HTTPS also set
+      # WEBUI_COOKIE_SECURE=true (and WEBUI_COOKIE_SAME_SITE=none if embedded cross-site).
+      WEBUI_URL: ${WEBUI_URL:-http://localhost:3000}
       WEBUI_AUTH: "true"
-      WEBUI_SESSION_COOKIE_SECURE: "false"
-      WEBUI_SESSION_COOKIE_SAME_SITE: lax
+      WEBUI_SESSION_COOKIE_SECURE: ${WEBUI_COOKIE_SECURE:-false}
+      WEBUI_SESSION_COOKIE_SAME_SITE: ${WEBUI_COOKIE_SAME_SITE:-lax}
       ENABLE_SIGNUP: "false"
       ENABLE_API_KEYS: "true"
       TASK_MODEL: ""
+      # Each of these fires an extra thinking-on request to the local model after every
+      # reply; neither changes the answer. Titles and search-query generation stay on.
+      ENABLE_FOLLOW_UP_GENERATION: "false"
+      ENABLE_TAGS_GENERATION: "false"
       DEFAULT_MODELS: "qwen4-35b-a3b"
       DEFAULT_SYSTEM_PROMPT: ""
       ENABLE_WEB_SEARCH: "true"
@@ -243,9 +312,11 @@ services:
       WEB_SEARCH_CONCURRENT_REQUESTS: "10"
       BYPASS_WEB_SEARCH_WEB_LOADER: "true"
       BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL: "false"
+      USER_AGENT: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+      AIOHTTP_CLIENT_ALLOW_REDIRECTS: "True"
+      AIOHTTP_CLIENT_TIMEOUT: "600"
     volumes:
       - open-webui-data:/app/backend/data
-      - ./patches/utils.py:/app/backend/open_webui/retrieval/web/utils.py:ro
     ports:
       - "3000:8080"
     restart: unless-stopped
